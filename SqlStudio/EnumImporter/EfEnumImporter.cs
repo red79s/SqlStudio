@@ -1,8 +1,10 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.ComponentModel.DataAnnotations.Schema;
+using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 
 namespace SqlStudio.EnumImporter
 {
@@ -10,44 +12,100 @@ namespace SqlStudio.EnumImporter
     {
         public List<ColumnDescription> Import(string fileName)
         {
-            var res = new List<ColumnDescription>();
-
-            var ass = Assembly.LoadFrom(fileName);
-            var types = ass.GetTypes();
-
-            foreach (var type in types) 
+            // The assembly is read into memory and loaded into a collectible load context,
+            // so the file is not locked and is unloaded again once the import is done.
+            var loadContext = new InMemoryAssemblyLoadContext(Path.GetDirectoryName(Path.GetFullPath(fileName)));
+            try
             {
-                if (type.IsEnum)
-                    continue;
-
-                if (!type.IsClass)
-                    continue;
-
-                var enumColumns = GetEnumColumns(type);
-                res.AddRange(enumColumns);
+                var ass = loadContext.LoadFromBytes(fileName);
+                return ImportFromAssembly(ass);
             }
-
-            return res;
+            finally
+            {
+                loadContext.Unload();
+            }
         }
 
-        private List<ColumnDescription> GetEnumColumns(Type type)
+        // Kept in a separate method so no references to loaded types outlive the load context.
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private List<ColumnDescription> ImportFromAssembly(Assembly ass)
+        {
+            Type[] types;
+            try
+            {
+                types = ass.GetTypes();
+            }
+            catch (ReflectionTypeLoadException ex)
+            {
+                // Some types could not be loaded (missing dependencies), use the ones that could.
+                types = ex.Types.Where(t => t != null).ToArray();
+            }
+
+            // Best source: the EF6 model embedded by code-first migrations (exact table/column names).
+            // Otherwise: EF6 naming conventions for the entities exposed as DbSet<T> on a DbContext.
+            // Otherwise: every class, named from [Table]/[Column] attributes or the class/property name.
+            var model = Ef6ModelReader.TryRead(ass, types);
+            var conventions = model == null ? Ef6ConventionNaming.TryCreate(types) : null;
+
+            var res = new List<ColumnDescription>();
+            foreach (var type in types)
+            {
+                if (!type.IsClass || type.IsEnum)
+                    continue;
+
+                try
+                {
+                    if (model != null)
+                    {
+                        if (model.IsEntity(type))
+                            res.AddRange(GetEnumColumns(type, prop => model.TryGetColumn(type, prop.Name, out var table, out var column) ? (table, column) : default));
+                    }
+                    else if (conventions != null)
+                    {
+                        if (conventions.IsEntity(type))
+                            res.AddRange(GetEnumColumns(type, prop => IsNotMapped(prop) ? default : (conventions.GetTableName(type, prop), GetColumnName(prop))));
+                    }
+                    else
+                    {
+                        res.AddRange(GetEnumColumns(type, prop => IsNotMapped(prop) ? default : (GetTableAttributeName(type) ?? type.Name, GetColumnName(prop))));
+                    }
+                }
+                catch (Exception ex) when (ex is FileNotFoundException || ex is FileLoadException || ex is TypeLoadException)
+                {
+                    // A property type depends on an assembly that could not be resolved, skip this class.
+                }
+            }
+
+            // Derived entities in TPH inheritance share the base table, so the same column can show up more than once.
+            return res
+                .GroupBy(c => (c.TableName.ToLowerInvariant(), c.ColumnName.ToLowerInvariant()))
+                .Select(g => g.First())
+                .ToList();
+        }
+
+        /// <summary>
+        /// Returns enum columns of the type. The mapper returns (table, column) for a property, or default to skip it.
+        /// </summary>
+        private List<ColumnDescription> GetEnumColumns(Type type, Func<PropertyInfo, (string Table, string Column)> mapper)
         {
             var enumColumns = new List<ColumnDescription>();
 
-            var properties = type.GetProperties();
-            foreach (var property in properties)
+            foreach (var property in type.GetProperties(BindingFlags.Instance | BindingFlags.Public))
             {
-                if (!property.PropertyType.IsEnum)
-                {
+                var enumType = Nullable.GetUnderlyingType(property.PropertyType) ?? property.PropertyType;
+                if (!enumType.IsEnum)
                     continue;
-                }
+
+                var (table, column) = mapper(property);
+                if (table == null || column == null)
+                    continue;
 
                 var colDesc = new ColumnDescription
                 {
                     AssemblyName = type.Assembly.GetName().Name,
-                    TableName = GetTableName(type),
-                    ColumnName = GetColumnName(property),
-                    EnumValues = GetEnumValues(property.PropertyType)
+                    TableName = table,
+                    ColumnName = column,
+                    EnumValues = GetEnumValues(enumType)
                 };
 
                 if (colDesc.EnumValues.Count > 0)
@@ -59,14 +117,19 @@ namespace SqlStudio.EnumImporter
             return enumColumns;
         }
 
-        private string GetTableName(Type type)
+        private static bool IsNotMapped(PropertyInfo property)
+        {
+            return property.CustomAttributes.Any(x => x.AttributeType.Name == "NotMappedAttribute");
+        }
+
+        internal static string GetTableAttributeName(Type type)
         {
             var tableAttribute = type.CustomAttributes.FirstOrDefault(x => x.AttributeType.Name == "TableAttribute");
             if (tableAttribute != null && tableAttribute.ConstructorArguments.Count > 0)
             {
-                return tableAttribute.ConstructorArguments[0].Value.ToString();
+                return tableAttribute.ConstructorArguments[0].Value as string;
             }
-            return type.Name;
+            return null;
         }
 
         private string GetColumnName(PropertyInfo propType)
@@ -74,8 +137,8 @@ namespace SqlStudio.EnumImporter
             var columnAttribute = propType.CustomAttributes.FirstOrDefault(x => x.AttributeType.Name == "ColumnAttribute");
             if (columnAttribute != null)
             {
-                if (columnAttribute.ConstructorArguments.Count == 1) 
-                    return columnAttribute.ConstructorArguments[0].ToString();
+                if (columnAttribute.ConstructorArguments.Count == 1 && columnAttribute.ConstructorArguments[0].Value is string columnName)
+                    return columnName;
             }
             return propType.Name;
         }
@@ -83,18 +146,21 @@ namespace SqlStudio.EnumImporter
         private List<EnumValue> GetEnumValues(Type type)
         {
             var enumValues = new List<EnumValue>();
-            System.Type enumUnderlyingType = System.Enum.GetUnderlyingType(type);
-            var values = Enum.GetValues(type);
-
-            for (int i = 0; i < values.Length; i++)
+            foreach (var value in Enum.GetValues(type))
             {
-                // Retrieve the value of the ith enum item.
-                object value = values.GetValue(i);
+                long numericValue;
+                try
+                {
+                    // Works for all underlying types (byte, short, int, long, uint, ...).
+                    // Only ulong values above long.MaxValue cannot be represented and are skipped.
+                    numericValue = Convert.ToInt64(value);
+                }
+                catch (OverflowException)
+                {
+                    continue;
+                }
 
-                // Convert the value to its underlying type (int, byte, long, ...)
-                var underlyingValue = Convert.ChangeType(value, typeof(int));
-
-                enumValues.Add(new EnumValue { Name = value.ToString(), Value = (int)underlyingValue });
+                enumValues.Add(new EnumValue { Name = value.ToString(), Value = numericValue });
             }
 
             return enumValues;

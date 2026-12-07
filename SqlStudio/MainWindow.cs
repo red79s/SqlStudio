@@ -6,6 +6,7 @@ using SqlStudio.EnumImporter;
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Linq;
 using System.IO;
 using System.Windows.Forms;
 
@@ -467,28 +468,40 @@ namespace SqlStudio
             var importer = new EfEnumImporter();
             var colDesc = importer.Import(ofd.FileName);
 
-            if (colDesc != null && colDesc.Count > 0)
+            if (colDesc == null || colDesc.Count == 0)
             {
-                var source = colDesc[0].AssemblyName;
-                var cvd = new List<ColumnValueDescription>();
-                foreach (var cd in colDesc)
-                {
-                    foreach (var enumVal in cd.EnumValues)
-                    {
-                        cvd.Add(
-                            new ColumnValueDescription
-                            {
-                                Source = source,
-                                TableName = cd.TableName,
-                                ColumnName = cd.ColumnName,
-                                Value = enumVal.Value.ToString(),
-                                Description = enumVal.Name
-                            });
-                    }
-                }
-                _columnMetadataInfo.AddColumnMetadataInfo(source, cvd);
-                _columnMetadataInfo.Save();
+                MessageBox.Show(this, $"No enum columns found in {Path.GetFileName(ofd.FileName)}.", "Import enum values", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
             }
+
+            var source = colDesc[0].AssemblyName;
+            var newEnumCount = colDesc.Count(cd => _columnMetadataInfo.GetDescriptionForColumn(cd.TableName, cd.ColumnName).Count == 0);
+            var valueCount = colDesc.Sum(cd => cd.EnumValues.Count);
+            var cvd = new List<ColumnValueDescription>();
+            foreach (var cd in colDesc)
+            {
+                foreach (var enumVal in cd.EnumValues)
+                {
+                    cvd.Add(
+                        new ColumnValueDescription
+                        {
+                            Source = source,
+                            TableName = cd.TableName,
+                            ColumnName = cd.ColumnName,
+                            Value = enumVal.Value.ToString(),
+                            Description = enumVal.Name
+                        });
+                }
+            }
+            _columnMetadataInfo.AddColumnMetadataInfo(source, cvd);
+            _columnMetadataInfo.Save();
+
+            MessageBox.Show(this,
+                $"Import from {source} finished.\n\n" +
+                $"New enum columns: {newEnumCount}\n" +
+                $"Updated enum columns: {colDesc.Count - newEnumCount}\n" +
+                $"Total enum values: {valueCount}",
+                "Import enum values", MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
 
         private void formatTextToolStripMenuItem_Click(object sender, EventArgs e)

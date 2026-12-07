@@ -1,12 +1,55 @@
 ﻿using Microsoft.VisualStudio.TestTools.UnitTesting;
 using SqlStudio.EnumImporter;
+using System.ComponentModel.DataAnnotations.Schema;
+using System.IO;
 using System.Linq;
 
 namespace SqlStudioTests
 {
+    public enum ImporterTestBigEnum : long
+    {
+        Small = 1,
+        Big = 5_000_000_000
+    }
+
+    [Table("ImporterTestTable")]
+    public class ImporterTestEntity
+    {
+        [Column("big_value")]
+        public ImporterTestBigEnum BigValue { get; set; }
+    }
+
     [TestClass]
     public class EfEnumImporterTests
     {
+        [TestMethod]
+        public void Import_ReadsColumnAttributeAndLongValues_AndDoesNotLockFile()
+        {
+            var tempDir = Path.Combine(Path.GetTempPath(), "EfEnumImporterTests_" + Path.GetRandomFileName());
+            Directory.CreateDirectory(tempDir);
+            var dllCopy = Path.Combine(tempDir, Path.GetFileName(typeof(EfEnumImporterTests).Assembly.Location));
+            File.Copy(typeof(EfEnumImporterTests).Assembly.Location, dllCopy);
+
+            try
+            {
+                var res = new EfEnumImporter().Import(dllCopy);
+
+                var col = res.FirstOrDefault(x => x.TableName == "ImporterTestTable");
+                Assert.IsNotNull(col);
+                Assert.AreEqual("big_value", col.ColumnName);
+                Assert.AreEqual(5_000_000_000L, col.EnumValues.Single(v => v.Name == "Big").Value);
+
+                // Would throw IOException if the importer still held the file open.
+                File.Delete(dllCopy);
+                Assert.IsFalse(File.Exists(dllCopy));
+            }
+            finally
+            {
+                if (Directory.Exists(tempDir))
+                    Directory.Delete(tempDir, true);
+            }
+        }
+
         [Ignore]
         [TestMethod]
         public void TestLoad_sD2Data()

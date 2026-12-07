@@ -7,5 +7,10 @@
         public string ColumnName { get; set; }
         public string Value { get; set; }
         public string Description { get; set; }
+
+        public override string ToString()
+        {
+            return $"{TableName} {ColumnName} {Value}";
+        }
     }
 }
