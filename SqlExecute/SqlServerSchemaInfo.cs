@@ -86,39 +86,17 @@ namespace SqlExecute
 
         public override List<ForeignKeyInfo> GetForeignKeyInfo()
         {
-            var query = "SELECT   " + Environment.NewLine +
-                        "    f.name AS foreign_key_name  " + Environment.NewLine +
-                        "   ,OBJECT_NAME(f.parent_object_id) AS table_name  " + Environment.NewLine +
-                        "   ,COL_NAME(fc.parent_object_id, fc.parent_column_id) AS column_name  " + Environment.NewLine +
-                        "   ,OBJECT_NAME (f.referenced_object_id) AS referenced_table " + Environment.NewLine +
-                        "   ,COL_NAME(fc.referenced_object_id, fc.referenced_column_id) AS referenced_column_name  " + Environment.NewLine +
-                        "   ,f.is_disabled, f.is_not_trusted" + Environment.NewLine +
-                        "   ,f.delete_referential_action_desc  " + Environment.NewLine +
-                        "   ,f.update_referential_action_desc  " + Environment.NewLine +
-                        "FROM sys.foreign_keys AS f  " + Environment.NewLine +
-                        "INNER JOIN sys.foreign_key_columns AS fc   " + Environment.NewLine +
-                        "   ON f.object_id = fc.constraint_object_id";
-
-            DbCommand command = ProviderFactory.CreateCommand();
-            command.Connection = Connection;
-            command.CommandText = query;
-            DbDataReader reader = command.ExecuteReader();
-
-            var foreignKeys = new List<ForeignKeyInfo>();
-            while (reader.Read())
-            {
-                var foreignKeyInfo = new ForeignKeyInfo();
-                foreignKeyInfo.TableName = reader.GetString("table_name");
-                foreignKeyInfo.ColumnName = reader.GetString("column_name");
-                foreignKeyInfo.ForeignTableName = reader.GetString("referenced_table");
-                foreignKeyInfo.ForeignColumnName = reader.GetString("referenced_column_name");
-                foreignKeyInfo.ConstraintName = reader.GetString("foreign_key_name");
-                foreignKeys.Add(foreignKeyInfo);
-            }
-            reader.Close();
-            return foreignKeys;
+            return ReadForeignKeys(
+                "SELECT f.name AS constraint_name" + Environment.NewLine +
+                "   ,OBJECT_NAME(f.parent_object_id) AS table_name" + Environment.NewLine +
+                "   ,COL_NAME(fc.parent_object_id, fc.parent_column_id) AS column_name" + Environment.NewLine +
+                "   ,OBJECT_NAME(f.referenced_object_id) AS referenced_table" + Environment.NewLine +
+                "   ,COL_NAME(fc.referenced_object_id, fc.referenced_column_id) AS referenced_column" + Environment.NewLine +
+                "   ,f.delete_referential_action_desc AS delete_rule" + Environment.NewLine +
+                "FROM sys.foreign_keys AS f" + Environment.NewLine +
+                "INNER JOIN sys.foreign_key_columns AS fc ON f.object_id = fc.constraint_object_id" + Environment.NewLine +
+                "ORDER BY table_name, f.name, fc.constraint_column_id");
         }
-
 
         public override List<string> GetDatabases()
         {

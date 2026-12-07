@@ -31,6 +31,9 @@ namespace CommandPrompt
             AcceptsKeyInput = false;
         }
 
+        /// <summary>Where the command being typed starts (just after the prompt).</summary>
+        public TextPos CommandStartPos => _cmdStartPos;
+
         public void SetHistoryItems(ICommandHistoryStore commandHistoryStore)
         {
             _commandHistoryStore = commandHistoryStore;

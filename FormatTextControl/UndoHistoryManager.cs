@@ -23,7 +23,17 @@ namespace FormatTextControl
         public void ClearUndoHistory()
         {
             _undoRecords.Clear();
-            _currentIndex = 0;
+            _currentIndex = -1;
+        }
+
+        public UndoRecord PeekNextUndo()
+        {
+            return _currentIndex >= 0 && _currentIndex < _undoRecords.Count ? _undoRecords[_currentIndex] : null;
+        }
+
+        public UndoRecord PeekNextRedo()
+        {
+            return _currentIndex + 1 < _undoRecords.Count ? _undoRecords[_currentIndex + 1] : null;
         }
 
         public UndoRecord GetNextRedo()

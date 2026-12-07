@@ -139,7 +139,18 @@ namespace SqlExecute
             {
                 if (_foreignKeyInfos == null)
                 {
-                    _foreignKeyInfos = _schemaInfo.GetForeignKeyInfo();
+                    if (_schemaInfo == null)
+                        return new List<ForeignKeyInfo>();
+
+                    try
+                    {
+                        _foreignKeyInfos = _schemaInfo.GetForeignKeyInfo();
+                    }
+                    catch (Exception)
+                    {
+                        // Foreign keys are optional metadata (not every provider/version supports the query).
+                        _foreignKeyInfos = new List<ForeignKeyInfo>();
+                    }
                 }
                 return _foreignKeyInfos;
             }
@@ -206,6 +217,7 @@ namespace SqlExecute
             result.StopExectionTimer();
 
             _dbCache.Clear();
+            _foreignKeyInfos = null;
 
             if (Executed != null)
             {
@@ -217,6 +229,8 @@ namespace SqlExecute
 
         public void Connect(string server, string database, string user, string password, DatabaseProvider provider)
         {
+            _foreignKeyInfos = null;
+
             if (_connection != null)
             {
                 _connection.Close();

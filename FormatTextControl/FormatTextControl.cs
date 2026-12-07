@@ -159,6 +159,10 @@ namespace FormatTextControl
             _undoHistory.ClearUndoHistory();
         }
 
+        private int _undoGroupDepth;
+        private int _currentUndoGroupId;
+        private int _lastUndoGroupId;
+
         public override Font Font
         {
             get
@@ -1154,6 +1158,88 @@ namespace FormatTextControl
             return _textCaret.Position;
         }
 
+        /// <summary>
+        /// Screen position just below the caret, for placing popups.
+        /// </summary>
+        public Point GetCaretScreenLocation()
+        {
+            var p = GetCaretLocation();
+            return PointToScreen(new Point(p.X, p.Y + LineHeight));
+        }
+
+        /// <summary>
+        /// Raised for key combinations with Ctrl or Alt before the control handles them.
+        /// Set <see cref="CommandKeyEventArgs.Handled"/> to stop the control from handling the key.
+        /// </summary>
+        public event EventHandler<CommandKeyEventArgs> CommandKey;
+
+        protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+        {
+            if (CommandKey != null && (keyData & (Keys.Control | Keys.Alt)) != 0)
+            {
+                var args = new CommandKeyEventArgs(keyData);
+                CommandKey(this, args);
+                if (args.Handled)
+                    return true;
+            }
+            return base.ProcessCmdKey(ref msg, keyData);
+        }
+
+        /// <summary>
+        /// The text from start to the end, with lines separated by '\n'. Offsets in this text
+        /// can be converted with <see cref="GetTextPos(TextPos, int)"/>.
+        /// </summary>
+        public string GetTextFrom(TextPos start)
+        {
+            var sb = new StringBuilder();
+            for (int line = start.Line; line < _lineBuffer.Count; line++)
+            {
+                var text = _lineBuffer.GetLine(line).GetText();
+                if (line == start.Line)
+                    text = text.Substring(Math.Min(start.Index, text.Length));
+                else
+                    sb.Append('\n');
+                sb.Append(text);
+            }
+            return sb.ToString();
+        }
+
+        /// <summary>
+        /// Offset of pos in the text returned by <see cref="GetTextFrom(TextPos)"/>.
+        /// </summary>
+        public int GetOffset(TextPos start, TextPos pos)
+        {
+            if (pos <= start)
+                return 0;
+
+            if (pos.Line == start.Line)
+                return pos.Index - start.Index;
+
+            int offset = GetLineLength(start.Line) - start.Index + 1;
+            for (int line = start.Line + 1; line < pos.Line; line++)
+                offset += GetLineLength(line) + 1;
+            return offset + pos.Index;
+        }
+
+        /// <summary>
+        /// Position of an offset in the text returned by <see cref="GetTextFrom(TextPos)"/>.
+        /// </summary>
+        public TextPos GetTextPos(TextPos start, int offset)
+        {
+            int line = start.Line;
+            int index = start.Index;
+            while (line < _lineBuffer.Count)
+            {
+                int remaining = GetLineLength(line) - index;
+                if (offset <= remaining || line == _lineBuffer.Count - 1)
+                    return new TextPos(line, index + Math.Min(offset, remaining));
+                offset -= remaining + 1;
+                line++;
+                index = 0;
+            }
+            return GetTextEnd();
+        }
+
         private float GetLineXPos(int line, int index)
         {
             if (_charWidth == null)
@@ -1430,11 +1516,36 @@ namespace FormatTextControl
             if (IsTextSelected())
             {
                 OnCopy();
-                _undoHistory.AddUndoRecord(new UndoRecord(SelectionStart, SelectionEnd, "", false));
                 RemoveText(SelectionStart, SelectionEnd, true);
                 SelectionEnd = SelectionStart;
                 InvalidateSelection();
             }
+        }
+
+        /// <summary>
+        /// Starts a group of edits that is undone and redone as one step. Calls can be nested;
+        /// every call must be matched by <see cref="EndUndoGroup"/>.
+        /// </summary>
+        public void BeginUndoGroup()
+        {
+            if (_undoGroupDepth++ == 0)
+            {
+                _currentUndoGroupId = ++_lastUndoGroupId;
+            }
+        }
+
+        public void EndUndoGroup()
+        {
+            if (_undoGroupDepth > 0 && --_undoGroupDepth == 0)
+            {
+                _currentUndoGroupId = 0;
+            }
+        }
+
+        private void AddUndoRecord(UndoRecord record)
+        {
+            record.GroupId = _currentUndoGroupId;
+            _undoHistory.AddUndoRecord(record);
         }
 
         protected virtual void OnUndo()
@@ -1445,28 +1556,43 @@ namespace FormatTextControl
             }
 
             var undoRecord = _undoHistory.GetNextUndo();
-            if (undoRecord == null)
+            while (undoRecord != null)
             {
-                return;
-            }
+                if (!ApplyUndo(undoRecord))
+                {
+                    return;
+                }
 
+                // Records of one group are undone together, latest first.
+                var next = _undoHistory.PeekNextUndo();
+                if (undoRecord.GroupId == 0 || next == null || next.GroupId != undoRecord.GroupId)
+                {
+                    return;
+                }
+                undoRecord = _undoHistory.GetNextUndo();
+            }
+        }
+
+        private bool ApplyUndo(UndoRecord undoRecord)
+        {
             if (!IsValidTextPos(undoRecord.Start))
             {
-                return;
+                return false;
             }
 
             if (undoRecord.IsInsert)
             {
                 if (!IsValidTextPos(undoRecord.End))
                 {
-                    return;
+                    return false;
                 }
                 RemoveText(undoRecord.Start, undoRecord.End, true, false);
             }
             else
             {
-                InsertTextAtPos(undoRecord.Start, undoRecord.Text, false);
+                InsertTextAtPos(undoRecord.Start, undoRecord.Text, true, false);
             }
+            return true;
         }
 
         protected virtual void OnRedo()
@@ -1477,28 +1603,43 @@ namespace FormatTextControl
             }
 
             var redoRecord = _undoHistory.GetNextRedo();
-            if (redoRecord == null)
+            while (redoRecord != null)
             {
-                return;
-            }
+                if (!ApplyRedo(redoRecord))
+                {
+                    return;
+                }
 
+                // Records of one group are redone together, in their original order.
+                var next = _undoHistory.PeekNextRedo();
+                if (redoRecord.GroupId == 0 || next == null || next.GroupId != redoRecord.GroupId)
+                {
+                    return;
+                }
+                redoRecord = _undoHistory.GetNextRedo();
+            }
+        }
+
+        private bool ApplyRedo(UndoRecord redoRecord)
+        {
             if (!IsValidTextPos(redoRecord.Start))
             {
-                return;
+                return false;
             }
 
             if (redoRecord.IsInsert)
             {
-                InsertTextAtPos(redoRecord.Start, redoRecord.Text, false);
+                InsertTextAtPos(redoRecord.Start, redoRecord.Text, true, false);
             }
             else
             {
                 if (!IsValidTextPos(redoRecord.End))
                 {
-                    return;
+                    return false;
                 }
-                RemoveText(redoRecord.Start, redoRecord.End, false);
+                RemoveText(redoRecord.Start, redoRecord.End, true, false);
             }
+            return true;
         }
 
         private bool IsValidTextPos(TextPos pos)
@@ -1622,36 +1763,28 @@ namespace FormatTextControl
 
             if (enableUndoRedo)
             {
-                _undoHistory.AddUndoRecord(new UndoRecord(startPos, endPos, "", false));
+                // Keep the removed text so undo can put it back.
+                AddUndoRecord(new UndoRecord(startPos, endPos, GetText(startPos, endPos), false));
             }
 
-            for (int i = endPos.Line; i >= startPos.Line; i--)
+            TextLine startLine = _lineBuffer.GetLine(startPos.Line);
+            if (startPos.Line == endPos.Line)
             {
-                if (i == startPos.Line)
-                {
-                    TextLine tl = _lineBuffer.GetLine(startPos.Line);
-                    int length = tl.Length - startPos.Index;
-                    if (i == endPos.Line)
-                        length = endPos.Index - startPos.Index;
-                    tl.RemoveText(startPos.Index, length);
-                }
-                else if (i == endPos.Line)
-                {
-                    TextLine tl = _lineBuffer.GetLine(endPos.Line);
-                    if (endPos.Index >= tl.Length)
-                    {
-                        _lineBuffer.DeleteLine(endPos.Line);
-                    }
-                    else
-                    {
-                        tl.RemoveText(0, endPos.Index);
-                    }
-                }
-                else
+                startLine.RemoveText(startPos.Index, endPos.Index - startPos.Index);
+            }
+            else
+            {
+                // Keep the start of the first line and the end of the last line, joined on one line.
+                TextLine endLine = _lineBuffer.GetLine(endPos.Line);
+                endLine.RemoveText(0, Math.Min(endPos.Index, endLine.Length));
+                startLine.RemoveText(startPos.Index, startLine.Length - startPos.Index);
+                startLine.AppendText(endLine);
+                for (int i = endPos.Line; i > startPos.Line; i--)
                 {
                     _lineBuffer.DeleteLine(i);
                 }
             }
+            MeasureLineWidth(startPos.Line, true);
 
             int linesInvolved = endPos.Line - startPos.Line;
             if (invalidate)
@@ -1673,9 +1806,19 @@ namespace FormatTextControl
 
         public int ReplaceText(TextPos startPos, TextPos endPos, string text, bool invalidate, bool enableUndoRedo = true)
         {
-            int linesRemoved = RemoveText(startPos, endPos, false, enableUndoRedo);
-            
-            var newEndPos = InsertTextAtPos(startPos, text, false, enableUndoRedo);
+            // Remove + insert is one undo step.
+            BeginUndoGroup();
+            int linesRemoved;
+            TextPos newEndPos;
+            try
+            {
+                linesRemoved = RemoveText(startPos, endPos, false, enableUndoRedo);
+                newEndPos = InsertTextAtPos(startPos, text, false, enableUndoRedo);
+            }
+            finally
+            {
+                EndUndoGroup();
+            }
             int linesInserted = GetNumLines(startPos, newEndPos);
             if (invalidate)
             {
@@ -1705,6 +1848,19 @@ namespace FormatTextControl
             
             string[] insText = text.Replace("\r", "").Split(new char[] { '\n' });
             int invalidateFrom = pos.Line;
+
+            // Text inserted with line breaks in the middle of a line: the rest of the line goes after the inserted text.
+            string restOfLine = null;
+            if (insText.Length > 1)
+            {
+                TextLine firstLine = _lineBuffer.GetLine(pos.Line);
+                if (pos.Index < firstLine.Length)
+                {
+                    restOfLine = firstLine.GetText(pos.Index, firstLine.Length - pos.Index);
+                    firstLine.RemoveText(pos.Index, restOfLine.Length);
+                }
+            }
+
             for (int i = 0; i < insText.Length; i++)
             {
                 if (i == 0)
@@ -1720,6 +1876,8 @@ namespace FormatTextControl
                     TextLine tl = _lineBuffer.InsertLine(pos.Line);
                     tl.AppendText(insText[i]);
                     pos.Index = tl.Length;
+                    if (i == insText.Length - 1 && restOfLine != null)
+                        tl.AppendText(restOfLine);
                     MeasureLineWidth(pos.Line, true);
                 }
             }
@@ -1738,7 +1896,7 @@ namespace FormatTextControl
 
             if (enableUndoRedo)
             {
-                _undoHistory.AddUndoRecord(new UndoRecord(posStart, pos, text, true));
+                AddUndoRecord(new UndoRecord(posStart, pos, text, true));
             }
 
             CaretPos = pos;

@@ -14,6 +14,9 @@ namespace CommandPrompt
         private string _fileName = null;
         public string FileName { get { return _fileName; } }
 
+        /// <summary>The text editor of the script.</summary>
+        public FormatTextControl.FormatTextControl Editor => formatTextControl;
+
         private readonly SqlScriptHighlighter _highlighter = new SqlScriptHighlighter();
         private bool _highlightPending = false;
 

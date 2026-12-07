@@ -39,6 +39,28 @@ namespace SqlStudioTests
         }
 
         [TestMethod]
+        public void TestNamesThatAreNotPlainIdentifiersAreQuoted()
+        {
+            Assert.AreEqual("[Order Line]", Escape(SqlExecuter.DatabaseProvider.SQLSERVER, "Order Line"));
+            Assert.AreEqual("[1stTable]", Escape(SqlExecuter.DatabaseProvider.SQLSERVER, "1stTable"));
+            Assert.AreEqual("[a]]b]", Escape(SqlExecuter.DatabaseProvider.SQLSERVER, "a]b"));
+            Assert.AreEqual("`my-table`", Escape(SqlExecuter.DatabaseProvider.MySql, "my-table"));
+            Assert.AreEqual("Kunde_Ordre", Escape(SqlExecuter.DatabaseProvider.SQLSERVER, "Kunde_Ordre"));
+            Assert.AreEqual("Bestilling_Ø", Escape(SqlExecuter.DatabaseProvider.SQLSERVER, "Bestilling_Ø"));
+            Assert.AreEqual("[Order]", Escape(SqlExecuter.DatabaseProvider.SQLSERVER, "[Order]"));
+        }
+
+        [TestMethod]
+        public void TestPostgreSqlAndOracleQuoteNamesInTheOtherCase()
+        {
+            // Unquoted names are folded to lower case (PostgreSQL) / upper case (Oracle).
+            Assert.AreEqual("\"OrderLine\"", Escape(SqlExecuter.DatabaseProvider.POSTGRESQL, "OrderLine"));
+            Assert.AreEqual("order_line", Escape(SqlExecuter.DatabaseProvider.POSTGRESQL, "order_line"));
+            Assert.AreEqual("\"OrderLine\"", Escape(SqlExecuter.DatabaseProvider.ORACLE, "OrderLine"));
+            Assert.AreEqual("ORDER_LINE", Escape(SqlExecuter.DatabaseProvider.ORACLE, "ORDER_LINE"));
+        }
+
+        [TestMethod]
         public void TestNullValueAndNoProvider()
         {
             var manager = new DatabaseKeywordEscapeManager();

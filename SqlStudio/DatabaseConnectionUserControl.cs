@@ -34,6 +34,7 @@ namespace SqlStudio
 		private string _userConfigDbFile;
 		private IHost _host = null;
 		private ILlmService _llmService = null;
+		private IDatabaseKeywordEscape _databaseKeywordEscape;
 
 		public DatabaseConnectionUserControl(IConfigDataStore cfgDataStore, IColumnValueDescriptionProvider columnValueDescriptionProvider)
 		{
@@ -95,6 +96,9 @@ namespace SqlStudio
 			cmdLineControl.TextInserted += new FormatTextControl.FormatTextControl.TextInsertedDelegate(cmdLineControl_TextInserted);
 			cmdLineControl.SetHistoryItems(_cfgDataStore);
 			cmdLineControl.InsertSnipit += CmdLineControl_InsertSnipit;
+			_databaseKeywordEscape = databaseKeywordEscape;
+			AddLeftJoinCommand.Attach(cmdLineControl, () => cmdLineControl.CommandStartPos, () => cmdLineControl.AcceptsKeyInput,
+				_executer.SqlExecuter, _databaseKeywordEscape);
 
 			sqlOutput.SetDependencyObjects(_host.Services);
 			sqlOutput.UpdatedResults += new SqlOutputTabContainer.UpdatedResultsDelegate(sqlOutput_UpdatedResults);
@@ -504,6 +508,8 @@ namespace SqlStudio
 			CommandPrompt.SQLScript sqlScript = new CommandPrompt.SQLScript();
 			sqlScript.Dock = DockStyle.Fill;
 			tp.Controls.Add((Control)sqlScript);
+			AddLeftJoinCommand.Attach(sqlScript.Editor, () => new FormatTextControl.TextPos(0, 0), () => true,
+				_executer.SqlExecuter, _databaseKeywordEscape);
 
 			return tp;
 		}

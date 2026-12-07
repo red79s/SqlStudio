@@ -1,4 +1,5 @@
 using Common.Model;
+using System;
 using System.Collections.Generic;
 using System.Data;
 using System.Data.Common;
@@ -25,6 +26,7 @@ namespace SqlExecute
                 case SqlExecuter.DatabaseProvider.SQLSERVER: return (DBSchemaInfoBase)new SqlServerSchemaInfo(connection, factory);
                 case SqlExecuter.DatabaseProvider.POSTGRESQL: return (DBSchemaInfoBase)new PostgreSqlSchemaInfo(connection, factory);
                 case SqlExecuter.DatabaseProvider.SQLSERVERCE: return (DBSchemaInfoBase)new SqlServerSchemaInfo(connection, factory);
+                case SqlExecuter.DatabaseProvider.MySql: return (DBSchemaInfoBase)new MySqlSchemaInfo(connection, factory);
             }
             return (DBSchemaInfoBase)new DBSchemaInfoBase(connection, factory);
         }
@@ -92,9 +94,51 @@ namespace SqlExecute
             return _connection.GetSchema(collectionName, restrictionValues);
         }
 
+        /// <summary>
+        /// One row per column pair. Rows of a multi-column foreign key share the constraint name
+        /// and are returned in column order.
+        /// </summary>
         public virtual List<ForeignKeyInfo> GetForeignKeyInfo()
         {
             return new List<ForeignKeyInfo>();
+        }
+
+        /// <summary>
+        /// Runs a foreign key query returning the columns constraint_name, table_name, column_name,
+        /// referenced_table, referenced_column and delete_rule (CASCADE when deletes cascade).
+        /// </summary>
+        protected List<ForeignKeyInfo> ReadForeignKeys(string query)
+        {
+            var foreignKeys = new List<ForeignKeyInfo>();
+
+            using (DbCommand command = ProviderFactory.CreateCommand())
+            {
+                command.Connection = Connection;
+                command.CommandText = query;
+                using (DbDataReader reader = command.ExecuteReader())
+                {
+                    while (reader.Read())
+                    {
+                        foreignKeys.Add(new ForeignKeyInfo
+                        {
+                            ConstraintName = GetString(reader, "constraint_name"),
+                            TableName = GetString(reader, "table_name"),
+                            ColumnName = GetString(reader, "column_name"),
+                            ForeignTableName = GetString(reader, "referenced_table"),
+                            ForeignColumnName = GetString(reader, "referenced_column"),
+                            IsCascadeDelete = string.Equals(GetString(reader, "delete_rule")?.Replace("_", " "), "CASCADE", StringComparison.OrdinalIgnoreCase)
+                        });
+                    }
+                }
+            }
+
+            return foreignKeys;
+        }
+
+        protected static string GetString(DbDataReader reader, string column)
+        {
+            var value = reader[column];
+            return value == null || value == DBNull.Value ? null : Convert.ToString(value);
         }
 
         protected DataTable GetTablesTemplate()

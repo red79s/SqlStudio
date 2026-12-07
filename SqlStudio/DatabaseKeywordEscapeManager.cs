@@ -52,22 +52,49 @@ namespace SqlStudio
 
         public string EscapeObject(string value)
         {
-            if (value != null && _keywords.Contains(value))
+            if (value != null && (_keywords.Contains(value) || !IsPlainIdentifier(value)))
             {
                 var provider = ProviderSource?.Invoke() ?? SqlExecuter.DatabaseProvider.SQLSERVER;
                 switch (provider)
                 {
                     case SqlExecuter.DatabaseProvider.POSTGRESQL:
                     case SqlExecuter.DatabaseProvider.ORACLE:
-                        return $"\"{value}\"";
+                        return $"\"{value.Replace("\"", "\"\"")}\"";
                     case SqlExecuter.DatabaseProvider.MySql:
-                        return $"`{value}`";
+                        return $"`{value.Replace("`", "``")}`";
                     default:
-                        return $"[{value}]";
+                        return $"[{value.Replace("]", "]]")}]";
                 }
             }
 
             return value;
+        }
+
+        /// <summary>
+        /// True when the name can be used without quotes: it starts with a letter or _, has only letters, digits,
+        /// _, $, # and @, and (PostgreSQL/Oracle) is in the case the database folds unquoted names to.
+        /// Names that are already quoted are left alone.
+        /// </summary>
+        private bool IsPlainIdentifier(string value)
+        {
+            if (value.Length == 0)
+                return false;
+            if (value[0] == '[' || value[0] == '"' || value[0] == '`')
+                return true;
+            if (!char.IsLetter(value[0]) && value[0] != '_')
+                return false;
+            foreach (var c in value)
+            {
+                if (!char.IsLetterOrDigit(c) && c != '_' && c != '$' && c != '#' && c != '@')
+                    return false;
+            }
+
+            var provider = ProviderSource?.Invoke() ?? SqlExecuter.DatabaseProvider.SQLSERVER;
+            if (provider == SqlExecuter.DatabaseProvider.POSTGRESQL)
+                return value == value.ToLowerInvariant();
+            if (provider == SqlExecuter.DatabaseProvider.ORACLE)
+                return value == value.ToUpperInvariant();
+            return true;
         }
     }
 }

@@ -8,6 +8,8 @@ namespace Common
         void AddUndoRecord(UndoRecord record);
         UndoRecord GetNextUndo();
         UndoRecord GetNextRedo();
+        UndoRecord PeekNextUndo();
+        UndoRecord PeekNextRedo();
 
     }
 }

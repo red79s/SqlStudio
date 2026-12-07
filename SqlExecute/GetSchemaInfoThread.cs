@@ -37,7 +37,15 @@ namespace SqlExecute
                 sw.Start();
                 DBSchemaInfoBase schema = DBSchemaInfoBase.GetSchemaClass(_provider, con, _factory);
                 dt = schema.GetColumnsInfo("", "");
-                foreignKeyInfos = schema.GetForeignKeyInfo();
+                try
+                {
+                    foreignKeyInfos = schema.GetForeignKeyInfo();
+                }
+                catch (System.Exception)
+                {
+                    // Foreign keys are optional metadata (not every provider/version supports the query).
+                    foreignKeyInfos = new List<ForeignKeyInfo>();
+                }
                 sw.Stop();
                 executionTime = sw.ElapsedMilliseconds;
             }
